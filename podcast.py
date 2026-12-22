@@ -19,7 +19,8 @@ import requests
 
 
 IST = timezone(timedelta(hours=5, minutes=30))
-EDITION_CUTOFF = clock_time(21, 10)
+DAILY_CUTOFF = clock_time(16, 25)
+WEEKLY_CUTOFF = clock_time(21, 10)
 TITLE = "Daily Cyber Dose Audio"
 BREAK_CUE = re.compile(
     r"\b(?:we(?:['\u2019]ll| will) (?:come|be) back|stay tuned|welcome back|"
@@ -33,7 +34,7 @@ def load_stories(connection, episode_date, days, max_articles):
     columns = connection.execute("PRAGMA table_info(sent)").fetchall()
     if not any(column[1] == "summary" for column in columns):
         return []  # Database from before podcast support.
-    end = datetime.combine(episode_date, EDITION_CUTOFF, tzinfo=IST)
+    end = datetime.combine(episode_date, DAILY_CUTOFF if days == 1 else WEEKLY_CUTOFF, tzinfo=IST)
     start = end - timedelta(days=days)
     return connection.execute(
         "SELECT title, category, score, summary, link FROM sent "

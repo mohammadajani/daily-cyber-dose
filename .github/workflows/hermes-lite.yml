@@ -1,11 +1,6 @@
 name: Hermes Lite - cyber dose
 
 on:
-    schedule:
-  #    - cron: '50 4 * * *'   # 10:20 IST - news
-  #    - cron: '45 14 * * *'  # 20:15 IST - news
-  #    - cron: '40 15 * * *'  # 21:10 IST - daily podcast
-  #    - cron: '5 16 * * 0'   # 21:35 IST Sunday - weekly podcast
   workflow_dispatch:
     inputs:
       podcast:
@@ -54,7 +49,7 @@ jobs:
 
       - name: Send news alerts
         id: news
-        if: github.event.schedule != '40 15 * * *' && github.event.schedule != '5 16 * * 0' && !inputs.podcast
+        if: "!inputs.podcast"
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -64,7 +59,7 @@ jobs:
         run: python3 news_bot.py
 
       - name: Publish the audio edition
-        if: github.event.schedule == '40 15 * * *' || github.event.schedule == '5 16 * * 0' || inputs.podcast
+        if: inputs.podcast
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_PODCAST_CHAT_ID: ${{ secrets.TELEGRAM_PODCAST_CHAT_ID }}
@@ -73,7 +68,6 @@ jobs:
           LLM_PROVIDERS: groq,gemini
           PODCAST_DATE: ${{ inputs.podcast_date }}
           PODCAST_EDITION: ${{ inputs.podcast_edition }}
-          SCHEDULE: ${{ github.event.schedule }}
         run: |
           if [[ -z "$TELEGRAM_PODCAST_CHAT_ID" ]]; then
             echo "Set TELEGRAM_PODCAST_CHAT_ID to enable audio editions."
@@ -87,7 +81,7 @@ jobs:
           python -m piper.download_voices en_US-lessac-medium --download-dir "$RUNNER_TEMP"
           export PIPER_MODEL="$RUNNER_TEMP/en_US-lessac-medium.onnx"
           args=(--podcast)
-          if [[ "$SCHEDULE" == '5 16 * * 0' || "$PODCAST_EDITION" == weekly ]]; then
+          if [[ "$PODCAST_EDITION" == weekly ]]; then
             args+=(--days 7 --max-articles 20 --minutes 30 --full-articles)
           fi
           if [[ -n "$PODCAST_DATE" ]]; then

@@ -61,8 +61,7 @@ systemctl --user enable --now hermes-lite-digest.timer   # weekly recap, Mondays
 ```
 
 **GitHub Actions** — no server needed at all; runs on GitHub's own infra.
-See `.github/workflows/hermes-lite.yml` — currently set for 10:20 AM and
-8:15 PM IST. Setup:
+cron-job.org triggers text news at 10:15 AM and 8:05 PM IST. See section 16 for the 4:25 PM IST podcast job.
 
 1. Push this repo to GitHub (private, unless you're fine with `hermes.db`'s
    contents — sent article titles/scores/links, nothing sensitive — being
@@ -72,11 +71,9 @@ See `.github/workflows/hermes-lite.yml` — currently set for 10:20 AM and
    `GEMINI_API_KEY` (whichever providers you're actually using) — **not**
    your local `.env` file, which stays out of git entirely (already in
    `.gitignore`).
-3. That's it — the workflow runs on the schedule, and also has
-   `workflow_dispatch` enabled so you can trigger it manually from the
-   Actions tab to test it.
+3. The cron-job.org news jobs dispatch the workflow with `{"ref":"main"}`. You can also trigger it from the Actions tab.
 
-Two things specific to GitHub Actions, not cron/systemd:
+GitHub Actions state persistence:
 
 - **State persistence.** Every run gets a brand-new, disposable VM — so
   unlike a Pi or PC where `hermes.db` just sits on disk between runs, here
@@ -85,11 +82,6 @@ Two things specific to GitHub Actions, not cron/systemd:
   commits `hermes.db` back to the repo as its last step, which is why
   `.gitignore` deliberately does NOT exclude it in this setup (see the
   comment there) and why the workflow needs `contents: write` permission.
-- **Inactive-repo auto-disable.** GitHub automatically disables scheduled
-  workflows after 60 days with no commits to the repo at all. In practice
-  the bot's own state-commit every run keeps the repo "active," so this
-  shouldn't bite you — but if you ever see it silently stop running, check
-  the Actions tab for a "workflow disabled" notice first.
 
 ## 4. Secrets — will your API keys leak?
 
@@ -260,8 +252,8 @@ everything goes to `TELEGRAM_CHAT_ID` as before.
 
 The daily briefing takes up to 10 stories from the last 24 hours. The weekly
 edition takes up to 20 stories from seven days and aims for about 30 minutes
-when enough source material is available. Both windows end at 9:10 PM IST on
-the edition date. Articles are ranked by score, with the latest breaking ties.
+when enough source material is available. The daily window ends at 4:25 PM IST and the
+weekly window ends at 9:10 PM IST on the edition date. Articles are ranked by score, with the latest breaking ties.
 
 The existing Groq/Gemini credentials write the script in sections. Each request
 includes a short recap and the previous ending. Calls are spaced for the free
@@ -274,8 +266,16 @@ saved summaries. Piper creates the speech locally and FFmpeg encodes the MP3. Te
 2. Give the existing Telegram bot permission to post in the audio channel and
    set `TELEGRAM_PODCAST_CHAT_ID` in GitHub Actions secrets.
 3. Under **Run workflow**, check **Publish an audio edition** and choose daily
-   or weekly. The optional edition date is useful for backfills. The schedules
-   publish daily at 9:10 PM and weekly on Sunday at 9:35 PM, both IST.
+   or weekly. The optional edition date is useful for backfills. For cron-job.org, schedule daily audio at
+   4:25 PM in Asia/Kolkata (`25 16 * * *`). Use POST and the same GitHub
+   dispatch URL and authentication as the news jobs, with this JSON body.
+
+```json
+{"ref":"main","inputs":{"podcast":true,"podcast_edition":"daily"}}
+```
+
+For an optional weekly job, choose `weekly` and schedule it after the
+9:10 PM IST cutoff on the intended edition date.
 
 For local publishing, install FFmpeg and the optional requirements in addition
 to the base dependencies, then download a Piper voice.
