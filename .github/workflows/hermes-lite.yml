@@ -1,13 +1,26 @@
 name: Hermes Lite — cyber dose
 
 on:
-  #  schedule:
-    # GitHub Actions cron is always UTC. These correspond to:
-    #   10:20 IST -> 04:50 UTC
-    #   20:15 IST -> 14:45 UTC
-    #  - cron: '50 4 * * *'
-    #  - cron: '45 14 * * *'
-  workflow_dispatch: {}   # lets you trigger a run manually from the Actions tab
+  schedule:
+    - cron: '50 4 * * *'   # 10:20 IST - news
+    - cron: '45 14 * * *'  # 20:15 IST - news
+    - cron: '40 15 * * *'  # 21:10 IST - daily podcast
+    - cron: '5 16 * * 0'   # 21:35 IST Sunday - weekly podcast
+  workflow_dispatch:
+    inputs:
+      podcast:
+        description: 'Publish an audio edition'
+        type: boolean
+        default: false
+      podcast_edition:
+        description: 'Audio edition to publish when podcast is checked'
+        type: choice
+        options: [daily, weekly]
+        default: daily
+      podcast_date:
+        description: 'Audio edition date (YYYY-MM-DD, defaults to today in India)'
+        type: string
+        required: false
 
 # Scheduled runs firing close together (or a manual run overlapping a
 # scheduled one) would otherwise race on the hermes.db commit below — this
@@ -27,6 +40,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          # Reruns need to see SQLite state already pushed by newer commits.
+          ref: ${{ github.ref_name }}
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -36,7 +52,9 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run Hermes Lite
+      - name: Send news alerts
+        id: news
+        if: github.event.schedule != '40 15 * * *' && github.event.schedule != '5 16 * * 0' && !inputs.podcast
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -45,27 +63,58 @@ jobs:
           LLM_PROVIDERS: groq,gemini
         run: python3 news_bot.py
 
+      - name: Publish the audio edition
+        if: github.event.schedule == '40 15 * * *' || github.event.schedule == '5 16 * * 0' || inputs.podcast
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_PODCAST_CHAT_ID: ${{ secrets.TELEGRAM_PODCAST_CHAT_ID }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_PROVIDERS: groq,gemini
+          PODCAST_DATE: ${{ inputs.podcast_date }}
+          PODCAST_EDITION: ${{ inputs.podcast_edition }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          if [[ -z "$TELEGRAM_PODCAST_CHAT_ID" ]]; then
+            echo "Set TELEGRAM_PODCAST_CHAT_ID to enable audio editions."
+            exit 0
+          fi
+          pip install -r requirements-podcast.txt
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          python -m piper.download_voices en_US-lessac-medium --download-dir "$RUNNER_TEMP"
+          export PIPER_MODEL="$RUNNER_TEMP/en_US-lessac-medium.onnx"
+          args=(--podcast)
+          if [[ "$SCHEDULE" == '5 16 * * 0' || "$PODCAST_EDITION" == weekly ]]; then
+            args+=(--days 7 --max-articles 20 --minutes 30 --full-articles)
+          fi
+          if [[ -n "$PODCAST_DATE" ]]; then
+            args+=(--podcast-date "$PODCAST_DATE")
+          fi
+          python news_bot.py "${args[@]}"
+
+
       # Runners are thrown away after every job — without this, hermes.db
       # resets to empty every run and old articles would look "new" again
       # and get re-sent. Committing it back is the simplest way to persist
       # state without standing up any external storage.
       #
-      # The plain "git push" here can get rejected if anything else lands
-      # on main between this job's checkout and this step — a direct edit
-      # via the GitHub web UI, another collaborator's commit, etc. (the
-      # concurrency group above only serializes runs of THIS workflow, not
-      # unrelated pushes to the repo). That's a normal, recoverable race,
-      # not a real failure — so on rejection, sync to whatever main now is
-      # and re-apply THIS run's hermes.db on top, rather than trying to
-      # merge/rebase (which has its own footguns with a binary file and
-      # isn't needed here — the file's *content* is what matters, not a
-      # meaningful commit history for it).
-      - name: Persist seen/sent state
+      # Retry when only code or docs moved while this job was running.
+      # If the remote database also changed, keep it and surface the conflict.
+      - name: Persist seen/sent and podcast state
+        if: "!cancelled() && (success() || steps.news.outcome == 'failure')"
         run: |
+          if [[ ! -f hermes.db ]]; then
+            exit 0
+          fi
           git config user.name "hermes-lite-bot"
           git config user.email "actions@users.noreply.github.com"
 
-          cp hermes.db /tmp/hermes.db.thisrun
+          original_state=$(git rev-parse -q --verify HEAD:hermes.db || true)
+          state_copy="$RUNNER_TEMP/hermes.db.thisrun"
+          cp hermes.db "$state_copy"
 
           for attempt in 1 2 3 4 5; do
             git add hermes.db
@@ -74,14 +123,19 @@ jobs:
               exit 0
             fi
             git commit -q -m "chore: update hermes-lite state [skip actions]"
-            if git push; then
+            if git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"; then
               echo "Pushed state successfully (attempt $attempt)."
               exit 0
             fi
-            echo "Push rejected (attempt $attempt/5) — main moved since checkout. Syncing and retrying..."
-            git fetch origin main -q
-            git reset --hard origin/main -q
-            cp /tmp/hermes.db.thisrun hermes.db
+            echo "Push failed (attempt $attempt/5). Checking for a concurrent update..."
+            git fetch -q origin "refs/heads/$GITHUB_REF_NAME"
+            remote_state=$(git rev-parse -q --verify FETCH_HEAD:hermes.db || true)
+            if [[ "$remote_state" != "$original_state" ]]; then
+              echo "::error::Remote hermes.db changed. Check Telegram for successful delivery before retrying."
+              exit 1
+            fi
+            git reset --hard FETCH_HEAD -q
+            cp "$state_copy" hermes.db
             sleep $((attempt * 2))
           done
 

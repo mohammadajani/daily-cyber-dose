@@ -255,3 +255,40 @@ Set `TELEGRAM_CRITICAL_CHAT_ID` to route the highest scorers (≥
 `CRITICAL_SPLIT_SCORE`, default 8) to a separate chat/topic, so a real
 0-day doesn't get buried in routine CVE traffic. Leave it unset and
 everything goes to `TELEGRAM_CHAT_ID` as before.
+
+## 16. Daily Cyber Dose Audio
+
+The daily briefing takes up to 10 stories from the last 24 hours. The weekly
+edition takes up to 20 stories from seven days and aims for about 30 minutes
+when enough source material is available. Both windows end at 9:10 PM IST on
+the edition date. Articles are ranked by score, with the latest breaking ties.
+
+The existing Groq/Gemini credentials write the script in sections. Each request
+includes a short recap and the previous ending. Calls are spaced for the free
+tier, with limited retries when the provider returns a rate-limit response.
+The weekly workflow tries public HTTPS article pages and falls back to the
+saved summaries. Piper creates the speech locally and FFmpeg encodes the MP3. Telegram posts the full source list in replies to the episode.
+
+1. Keep your existing `hermes.db` when deploying. News runs after the upgrade
+   save the summaries needed for audio.
+2. Give the existing Telegram bot permission to post in the audio channel and
+   set `TELEGRAM_PODCAST_CHAT_ID` in GitHub Actions secrets.
+3. Under **Run workflow**, check **Publish an audio edition** and choose daily
+   or weekly. The optional edition date is useful for backfills. The schedules
+   publish daily at 9:10 PM and weekly on Sunday at 9:35 PM, both IST.
+
+For local publishing, install FFmpeg and the optional requirements in addition
+to the base dependencies, then download a Piper voice.
+
+```bash
+python -m pip install -r requirements-podcast.txt
+python -m piper.download_voices en_US-lessac-medium
+python news_bot.py --podcast --dry-run
+python news_bot.py --podcast
+python news_bot.py --podcast --days 7 --max-articles 20 --minutes 30 --full-articles
+```
+
+Set `PIPER_MODEL` to a custom .onnx file with a matching .onnx.json if desired.
+The preview lists selected articles without any network calls. A successful
+upload records its message ID for that date and lookback. If Telegram delivery
+times out or saving state fails after upload, check the channel before retrying.

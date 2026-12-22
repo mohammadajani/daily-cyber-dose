@@ -13,3 +13,7 @@ seen.json
 run_events.jsonl
 .hermes.lock
 news_bot.log
+
+# Local Piper voice files.
+en_US-lessac-medium.onnx
+en_US-lessac-medium.onnx.json

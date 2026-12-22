@@ -28,11 +28,14 @@ import re
 import sqlite3
 import sys
 import time
+from datetime import date
 from pathlib import Path
 
 import feedparser
 import requests
 from dotenv import load_dotenv
+
+import podcast
 
 try:
     import fcntl
@@ -247,8 +250,11 @@ class Store:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS sent ("
             "link TEXT PRIMARY KEY, title TEXT NOT NULL, category TEXT, "
-            "score INTEGER, sent_epoch INTEGER NOT NULL)"
+            "score INTEGER, sent_epoch INTEGER NOT NULL, summary TEXT)"
         )
+        columns = self._conn.execute("PRAGMA table_info(sent)").fetchall()
+        if not any(column[1] == "summary" for column in columns):
+            self._conn.execute("ALTER TABLE sent ADD COLUMN summary TEXT")
         self._conn.commit()
         self._migrate_from_json()
 
@@ -277,10 +283,11 @@ class Store:
             "INSERT OR IGNORE INTO seen (link, seen_epoch) VALUES (?, ?)", (link, int(time.time()))
         )
 
-    def record_sent(self, link: str, title: str, category: str, score: int) -> None:
+    def record_sent(self, link: str, title: str, category: str, score: int, summary: str) -> None:
         self._conn.execute(
-            "INSERT OR REPLACE INTO sent (link, title, category, score, sent_epoch) VALUES (?, ?, ?, ?, ?)",
-            (link, title, category, score, int(time.time())),
+            "INSERT OR REPLACE INTO sent (link, title, category, score, sent_epoch, summary) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (link, title, category, score, int(time.time()), summary),
         )
 
     def prune_old(self, days: int) -> int:
@@ -703,7 +710,7 @@ def _strip_fences(text: str) -> str:
     return text
 
 
-def _load_json_array(text: str):
+def _load_llm_json(text: str):
     """Try a normal parse first; only pay the sanitization cost if that fails."""
     text = _strip_fences(text)
     try:
@@ -713,7 +720,7 @@ def _load_json_array(text: str):
 
 
 def _parse_int_array(raw_text: str, expected_count: int) -> list:
-    data = _load_json_array(raw_text)
+    data = _load_llm_json(raw_text)
     if not isinstance(data, list):
         raise ValueError("Expected a JSON array of integers from the LLM")
     scores = [int(x) for x in data]
@@ -771,7 +778,7 @@ def build_summarize_prompt(articles: list) -> str:
 
 
 def _parse_str_array(raw_text: str, expected_count: int) -> list:
-    data = _load_json_array(raw_text)
+    data = _load_llm_json(raw_text)
     if not isinstance(data, list):
         raise ValueError("Expected a JSON array of strings from the LLM")
     summaries = [str(x).strip() for x in data]
@@ -889,11 +896,32 @@ def parse_args():
         "--dry-run", action="store_true",
         help="Evaluate and print what would be sent, without touching Telegram or the database.",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--weekly-digest", action="store_true",
         help="Post a digest of the last 7 days' sent articles to Telegram, then exit.",
     )
-    return parser.parse_args()
+    mode.add_argument(
+        "--podcast", action="store_true",
+        help="Publish a podcast MP3 from articles already sent. Use --dry-run to list its sources.",
+    )
+    parser.add_argument(
+        "--podcast-date", type=date.fromisoformat, metavar="YYYY-MM-DD",
+        help="Override the default edition date (today in India). Requires --podcast.",
+    )
+    parser.add_argument("--days", type=int, choices=range(1, 31), metavar="1-30",
+                        help="Podcast lookback in days (default 1).")
+    parser.add_argument("--max-articles", type=int, choices=range(1, 21), metavar="1-20",
+                        help="Limit the podcast to this many articles.")
+    parser.add_argument("--minutes", type=int, choices=range(1, 31), metavar="1-30",
+                        help="Approximate podcast duration, subject to source coverage.")
+    parser.add_argument("--full-articles", action="store_true",
+                        help="Try public article pages for more detail, with RSS-summary fallback.")
+    args = parser.parse_args()
+    if not args.podcast and any((args.podcast_date, args.days, args.max_articles,
+                                 args.minutes, args.full_articles)):
+        parser.error("Podcast options require --podcast")
+    return args
 
 
 def validate_config() -> None:
@@ -918,6 +946,21 @@ def validate_config() -> None:
 
 def main():
     args = parse_args()
+
+    if args.podcast:
+        try:
+            podcast.publish(
+                DB_FILE, args.podcast_date, args.dry_run, TELEGRAM_BOT_TOKEN,
+                call_llm, _load_llm_json, configured_providers,
+                days=args.days or 1,
+                max_articles=args.max_articles or (20 if (args.days or 1) > 1 else 10),
+                minutes=args.minutes or (30 if (args.days or 1) > 1 else 4),
+                full_articles=args.full_articles,
+            )
+        except Exception as error:
+            print(f"[!] Podcast failed: {error}")
+            sys.exit(1)
+        return
 
     if not acquire_run_lock():
         print("[i] Another run is already in progress (lock held) — exiting.")
@@ -1059,7 +1102,8 @@ def main():
             if send_telegram(title, summary, link, score=score):
                 print(f"[+] Sent (score {score}/10): {title}")
                 store.add(link)
-                store.record_sent(link, title, category, score)
+                store.record_sent(link, title, category, score, summary)
+                store.commit()
                 sent += 1
             else:
                 print(f"[!] Telegram send failed, will retry next run: {title}")
