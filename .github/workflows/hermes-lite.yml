@@ -1,11 +1,11 @@
-name: Hermes Lite — cyber dose
+name: Hermes Lite - cyber dose
 
 on:
-  schedule:
-    - cron: '50 4 * * *'   # 10:20 IST - news
-    - cron: '45 14 * * *'  # 20:15 IST - news
-    - cron: '40 15 * * *'  # 21:10 IST - daily podcast
-    - cron: '5 16 * * 0'   # 21:35 IST Sunday - weekly podcast
+    schedule:
+  #    - cron: '50 4 * * *'   # 10:20 IST - news
+  #    - cron: '45 14 * * *'  # 20:15 IST - news
+  #    - cron: '40 15 * * *'  # 21:10 IST - daily podcast
+  #    - cron: '5 16 * * 0'   # 21:35 IST Sunday - weekly podcast
   workflow_dispatch:
     inputs:
       podcast:
@@ -23,7 +23,7 @@ on:
         required: false
 
 # Scheduled runs firing close together (or a manual run overlapping a
-# scheduled one) would otherwise race on the hermes.db commit below — this
+# scheduled one) would otherwise race on the hermes.db commit below - this
 # makes the second wait for the first instead, the CI equivalent of the
 # local .hermes.lock file (which doesn't help here since every run gets a
 # brand-new, disposable VM).
@@ -96,7 +96,7 @@ jobs:
           python news_bot.py "${args[@]}"
 
 
-      # Runners are thrown away after every job — without this, hermes.db
+      # Runners are thrown away after every job - without this, hermes.db
       # resets to empty every run and old articles would look "new" again
       # and get re-sent. Committing it back is the simplest way to persist
       # state without standing up any external storage.
@@ -139,5 +139,5 @@ jobs:
             sleep $((attempt * 2))
           done
 
-          echo "::error::Could not push hermes-lite state after 5 attempts — check for a stuck workflow run."
+          echo "::error::Could not push hermes-lite state after 5 attempts - check for a stuck workflow run."
           exit 1
